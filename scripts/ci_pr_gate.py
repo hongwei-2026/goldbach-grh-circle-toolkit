@@ -1483,6 +1483,8 @@ def run_gate5_lean_kernel_replay(
             cwd=lean_project,
             env=env,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         ).strip()
     except subprocess.CalledProcessError as exc:
         return {
@@ -1970,6 +1972,8 @@ def _Synthesize_pr_checkout_commit(repo_root: Path, base_sha: str, head_sha: str
             ["git", "-C", str(repo_root), "commit-tree", tree_oid, "-p", base_sha, "-p", head_sha, "-m", "ci-pr-gate-ephemeral-merge"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=True,
             env=git_env,
         )
@@ -1979,6 +1983,8 @@ def _Synthesize_pr_checkout_commit(repo_root: Path, base_sha: str, head_sha: str
         ["git", "-C", str(repo_root), "merge-base", base_sha, head_sha],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=git_env,
     )
     eff_base = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else base_sha
@@ -2011,10 +2017,14 @@ def evaluate_github_pr(
     fetched_head = subprocess.check_output(
         ["git", "-C", str(repo_root), "rev-parse", "FETCH_HEAD"],
         text=True,
+        encoding="utf-8",
+        errors="replace",
     ).strip()
     base_sha = subprocess.check_output(
         ["git", "-C", str(repo_root), "rev-parse", f"{remote}/{base_branch}"],
         text=True,
+        encoding="utf-8",
+        errors="replace",
     ).strip()
 
     if fetched_head != expected_head:
@@ -2078,7 +2088,12 @@ def scan_open_pr_queue(
     prs = _gh_json_with_retry(gh_cmd)
 
     subprocess.run(["git", "-C", str(repo_root), "fetch", "--quiet", remote, "main"], check=True)
-    base_sha = subprocess.check_output(["git", "-C", str(repo_root), "rev-parse", f"{remote}/main"], text=True).strip()
+    base_sha = subprocess.check_output(
+        ["git", "-C", str(repo_root), "rev-parse", f"{remote}/main"],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    ).strip()
 
     items: list[dict[str, Any]] = []
     mergeable_refs: list[tuple[int, str]] = []
@@ -2109,7 +2124,12 @@ def scan_open_pr_queue(
                 )
                 if f_res.returncode != 0:
                     continue
-                head_sha = subprocess.check_output(["git", "-C", str(repo_root), "rev-parse", "FETCH_HEAD"], text=True).strip()
+                head_sha = subprocess.check_output(
+                    ["git", "-C", str(repo_root), "rev-parse", "FETCH_HEAD"],
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                ).strip()
                 eff_base_sha, checkout_pr_sha, _ = _Synthesize_pr_checkout_commit(repo_root, base_sha, head_sha)
                 pr_wt = Path(td) / f"pr-{num}"
                 alt_base_wt: Path | None = None
@@ -2184,6 +2204,8 @@ def scan_open_pr_queue(
             ["git", "-C", str(repo_root), "merge-tree", "--write-tree", acc_tree_commit, sha],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=_git_ephemeral_env(),
         )
         if mt.returncode == 0:
@@ -2192,6 +2214,8 @@ def scan_open_pr_queue(
                 ["git", "-C", str(repo_root), "commit-tree", tree_oid, "-p", acc_tree_commit, "-p", sha, "-m", f"sim-{num}"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=_git_ephemeral_env(),
             )
             if ct.returncode == 0:
@@ -2250,7 +2274,17 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     args = build_parser().parse_args(argv)
 
     if args.command == "evaluate":

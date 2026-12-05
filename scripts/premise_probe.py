@@ -22,6 +22,7 @@ CGandGameEngineLearner/goldbach-proofs.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -123,7 +124,7 @@ def _compile(statements: list[str], starts: list[int], lines: list[str],
              tmpdir: Path, lean_dir: Path, lean_cmd: str) -> list[dict]:
     """Write the probe file into ``tmpdir``, compile it and attribute diagnostics."""
     probe_file = tmpdir / "Probe.lean"
-    probe_file.write_text("\n".join(lines), encoding="utf-8")
+    probe_file.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     cmd = split_cmd(lean_cmd) + ["-DmaxErrors=20000", str(probe_file)]
     try:
         proc = subprocess.run(
@@ -186,7 +187,17 @@ def probe(rows: list[dict], repo: Path, lean_cmd: str, keep: bool) -> list[dict]
         return _compile(statements, starts, lines, Path(td), lean_dir, lean_cmd)
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Resolve claimable desk tasks to their frozen Lean statements (offline)."
     )

@@ -27,6 +27,7 @@ Independently authored for goldbach-grh-circle-toolkit.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -72,7 +73,7 @@ EMPTY_SECTION = re.compile(r"^section( \S+)?\n(?:[ \t]*(?:open [^\n]*)?\n)*end\1
 
 
 def run_lean(args: list[str], env: dict[str, str], cwd: Path) -> None:
-    r = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         errs = [ln for ln in (r.stdout + r.stderr).splitlines() if ": error" in ln or "error:" in ln]
         sys.stderr.write("\n".join(errs or (r.stdout + r.stderr).splitlines()[-40:]) + "\n")
@@ -211,7 +212,17 @@ def cut(src: str, drop: list[tuple]) -> str:
     return re.sub(r"\n{3,}", "\n\n", text)
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Drop declarations a Lean file's root theorems do not use")
     ap.add_argument("file", type=Path)
     ap.add_argument("--root", action="append", required=True, help="fully qualified root declaration (repeatable)")

@@ -36,6 +36,7 @@ Archive Rule & Frontier Exemption:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import re
@@ -65,6 +66,7 @@ def _git_short_head(path: Path | None) -> str | None:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
     )
     return res.stdout.strip() if res.returncode == 0 else None
 
@@ -506,7 +508,17 @@ def render_markdown(snapshot: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(
         description="Compute objective S-to-D module rankings from statement-verified citations and DAG reuse."
     )

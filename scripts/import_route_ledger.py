@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import sys
@@ -369,7 +370,17 @@ def _source_from_args(args: argparse.Namespace) -> dict[str, object]:
     return source
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Convert an external failed-routes ledger into a route_barriers shard.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -415,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(dumps(shard), encoding="utf-8")
+    args.out.write_text(dumps(shard), encoding="utf-8", newline="\n")
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
     counts = ", ".join(f"{k} {v}" for k, v in shard["counts"].items())

@@ -662,13 +662,16 @@ class RepoMappingTests(unittest.TestCase):
             (root / "lean" / "Conjectures" / "Cuts").mkdir(parents=True)
             tasks = root / "tasks.json"
             tasks.write_text(json.dumps({"tasks": [{"id": "T1", "plain_statement": {"en": "x"}},
-                                                   {"id": "T2", "plain_statement": {"en": "y"}}]}))
+                                                   {"id": "T2", "plain_statement": {"en": "y"}}]}),
+                             encoding="utf-8")
             det = root / "details"
             det.mkdir()
             (det / "T1.json").write_text(json.dumps({"id": "T1", "statement":
-                "∀ (x : ℝ), (10 : ℝ) ^ (15 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (10 : ℕ) → P x"}))
+                "∀ (x : ℝ), (10 : ℝ) ^ (15 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (10 : ℕ) → P x"}),
+                encoding="utf-8")
             (det / "T2.json").write_text(json.dumps({"id": "T2", "statement":
-                "∀ (x : ℝ), (10 : ℝ) ^ (10 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (15 : ℕ) → P x"}))
+                "∀ (x : ℝ), (10 : ℝ) ^ (10 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (15 : ℕ) → P x"}),
+                encoding="utf-8")
             out = root / "audit.json"
             with contextlib.redirect_stdout(io.StringIO()):
                 A.main(["repo", str(root), "--tasks", str(tasks), "--details", str(det), "--json", str(out)])
@@ -692,6 +695,201 @@ class SafetyRegressionTests(unittest.TestCase):
         t0 = time.perf_counter()
         self.assertEqual(A.scan_statement("(" + "a - " * 5000), [])
         self.assertLess(time.perf_counter() - t0, 1.0)
+
+
+class CutTreePreflightTests(unittest.TestCase):
+    SCRIPT = ROOT / "scripts" / "audit_statements.py"
+
+    def run_cut_tree_json(self, payload, extra_args=()):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "plan.json"
+            manifest.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8", newline="\n")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = A.main(["cut-tree", str(manifest), "--json", *extra_args])
+            return rc, json.loads(buf.getvalue())
+
+    def test_clean_dag_passes_with_expected_json_schema(self):
+        plan = {
+            "nodes": [
+                {
+                    "id": "cut_minor",
+                    "statement": "theorem cut_minor (N : ℕ) (hN : 4 ≤ N) : 0 ≤ (N : ℝ) := by positivity",
+                    "depends_on": [],
+                },
+                {
+                    "id": "cut_major",
+                    "statement": "∀ (n : ℕ), 2 ≤ n → (1 : ℝ) ≤ (n : ℝ)",
+                    "depends_on": [],
+                },
+                {
+                    "id": "cut_combine",
+                    "statement": CLEAN,
+                    "depends_on": ["cut_minor", "cut_major"],
+                },
+            ]
+        }
+        rc, rep = self.run_cut_tree_json(plan)
+        self.assertEqual(rc, 0)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["node_count"], 3)
+        self.assertEqual(rep["blocking_nodes"], [])
+        self.assertEqual(rep["cycle_errors"], [])
+        self.assertEqual([n["id"] for n in rep["nodes"]], ["cut_minor", "cut_major", "cut_combine"])
+        for node in rep["nodes"]:
+            self.assertEqual(node["verdict"], "PASS")
+            self.assertEqual(node["high_count"], 0)
+            self.assertEqual(node["medium_count"], 0)
+            self.assertEqual(node["findings"], [])
+
+    def test_cyclic_self_loop_and_missing_dependency_rejection(self):
+        cyclic = {
+            "nodes": [
+                {"id": "c1", "statement": CLEAN, "depends_on": ["c3"]},
+                {"id": "c2", "statement": CLEAN, "depends_on": ["c1"]},
+                {"id": "c3", "statement": CLEAN, "depends_on": ["c2"]},
+                {"id": "c_tail", "statement": CLEAN, "depends_on": ["c1", "c_missing", "c_tail"]},
+            ]
+        }
+        rc, rep = self.run_cut_tree_json(cyclic)
+        self.assertEqual(rc, 1)
+        self.assertFalse(rep["ok"])
+        self.assertTrue(any("dependency cycle detected: c1 -> c3 -> c2 -> c1" in e or "dependency cycle detected:" in e
+                            for e in rep["cycle_errors"]))
+        self.assertIn("node 'c_tail' depends on unknown node 'c_missing'", rep["cycle_errors"])
+        self.assertIn("self-loop on node 'c_tail'", rep["cycle_errors"])
+
+    def test_vacuous_v1_v2_v3_and_tautology_subgoals_are_rejected(self):
+        plan = {
+            "shared_prelude": "import Mathlib\nvariable (w : ℝ → ℝ)",
+            "cuts": [
+                {
+                    "id": "v1_cap",
+                    "lean_statement": DESK_THRESHOLD,
+                },
+                {
+                    "id": "v2_bounds",
+                    "signature": "theorem sub_v2 (x : ℝ) (h1 : (10 : ℝ) ^ (15 : ℕ) ≤ x) (h2 : x ≤ (10 : ℝ) ^ (10 : ℕ)) : P x",
+                    "depends_on": ["v1_cap"],
+                },
+                {
+                    "id": "v3_analytic_bump",
+                    "code": "ContDiff ℝ ⊤ w → HasCompactSupport w → P w",
+                },
+                {
+                    "id": "t1_true",
+                    "statement": "theorem sub_true (n : ℕ) : 4 ≤ n → True := by intros; trivial",
+                },
+                {
+                    "id": "t1_refl",
+                    "statement": "∀ (x : ℝ), x + 1 = x + 1",
+                },
+                {
+                    "id": "ok_node",
+                    "statement": CLEAN,
+                },
+            ],
+        }
+        rc, rep = self.run_cut_tree_json(plan)
+        self.assertEqual(rc, 1)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(
+            rep["blocking_nodes"],
+            ["v1_cap", "v2_bounds", "v3_analytic_bump", "t1_true", "t1_refl"],
+        )
+        by_id = {n["id"]: n for n in rep["nodes"]}
+        self.assertIn("V1", {f["rule"] for f in by_id["v1_cap"]["findings"]})
+        self.assertIn("V2", {f["rule"] for f in by_id["v2_bounds"]["findings"]})
+        self.assertIn("V3", {f["rule"] for f in by_id["v3_analytic_bump"]["findings"]})
+        self.assertIn("T1", {f["rule"] for f in by_id["t1_true"]["findings"]})
+        self.assertIn("T1", {f["rule"] for f in by_id["t1_refl"]["findings"]})
+        self.assertEqual(by_id["ok_node"]["verdict"], "PASS")
+
+    def test_j1_warning_vs_fail_on_medium_and_j3_high_rejection(self):
+        warn_only = [
+            {"id": "j1_warn", "statement": "∀ (f : ℕ → ℝ), 0 ≤ ∑' n : ℕ, (f n) ^ 2"},
+            {"id": "clean_leaf", "statement": CLEAN, "depends_on": ["j1_warn"]},
+        ]
+        rc_high, rep_high = self.run_cut_tree_json(warn_only, extra_args=("--fail-on", "high"))
+        self.assertEqual(rc_high, 0)
+        self.assertTrue(rep_high["ok"])
+        self.assertEqual(rep_high["blocking_nodes"], [])
+        self.assertEqual(rep_high["nodes"][0]["verdict"], "WARN")
+        self.assertEqual(rep_high["nodes"][0]["medium_count"], 1)
+
+        rc_med, rep_med = self.run_cut_tree_json(warn_only, extra_args=("--fail-on", "medium"))
+        self.assertEqual(rc_med, 1)
+        self.assertFalse(rep_med["ok"])
+        self.assertEqual(rep_med["blocking_nodes"], ["j1_warn"])
+        self.assertEqual(rep_med["nodes"][0]["verdict"], "FAIL")
+
+        j3_high = [{"id": "j3_norm", "statement": "∀ g : ℝ → ℂ, (∫ t : ℝ, ‖g t‖ ^ 2) ≤ 1 → P g"}]
+        rc_j3, rep_j3 = self.run_cut_tree_json(j3_high)
+        self.assertEqual(rc_j3, 1)
+        self.assertFalse(rep_j3["ok"])
+        self.assertEqual(rep_j3["blocking_nodes"], ["j3_norm"])
+        self.assertIn("J3", {f["rule"] for f in rep_j3["nodes"][0]["findings"]})
+
+    def test_stdin_cli_subprocess_and_human_table(self):
+        import json
+        import subprocess
+        payload = {
+            "nodes": [
+                {"id": "step_ok", "statement": CLEAN, "depends_on": []},
+                {"id": "step_warn", "statement": "∀ (f : ℕ → ℝ), 0 ≤ ∑' n : ℕ, f n", "depends_on": ["step_ok"]},
+            ]
+        }
+        proc = subprocess.run(
+            [sys.executable, str(self.SCRIPT), "cut-tree", "-", "--json"],
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        rep = json.loads(proc.stdout)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["node_count"], 2)
+        self.assertEqual(rep["nodes"][1]["verdict"], "WARN")
+
+        # Human summary table mode
+        proc_human = subprocess.run(
+            [sys.executable, str(self.SCRIPT), "cut-tree", "-"],
+            input=json.dumps(payload, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertEqual(proc_human.returncode, 0, proc_human.stderr)
+        self.assertIn("Cut-tree preflight: PASS", proc_human.stdout)
+        self.assertIn("step_warn | WARN", proc_human.stdout)
+
+    def test_directory_of_lean_files_mode(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "StepA.lean").write_text(
+                "import StepB\ntheorem step_a (n : ℕ) : 4 ≤ n → (0 : ℝ) ≤ (n : ℝ) := by sorry\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (root / "StepB.lean").write_text(
+                "import StepA\ntheorem step_b (x : ℝ) : (10 : ℝ) ^ (15 : ℕ) ≤ x → x ≤ (10 : ℝ) ^ (10 : ℕ) → P x := by sorry\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = A.main(["cut-tree", str(root), "--json"])
+            rep = json.loads(buf.getvalue())
+            self.assertEqual(rc, 1)
+            self.assertFalse(rep["ok"])
+            self.assertEqual(rep["node_count"], 2)
+            self.assertEqual(rep["blocking_nodes"], ["StepB"])
+            self.assertTrue(any("dependency cycle detected" in e for e in rep["cycle_errors"]))
 
 
 if __name__ == "__main__":

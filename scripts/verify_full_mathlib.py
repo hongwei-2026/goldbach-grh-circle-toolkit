@@ -12,6 +12,7 @@ Independently authored.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -68,7 +69,17 @@ def read_audit_output(output: str, source: Path, audit_line: int) -> list[tuple[
     return reports
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Verify Lean file under full `import Mathlib` + #print axioms")
     ap.add_argument("file", type=Path, help="Assembled Lean proof file to verify")
     ap.add_argument("theorem", help="Fully-qualified theorem name (e.g., Conjectures.Goldbach.MyTheorem)")
@@ -118,8 +129,15 @@ def main() -> int:
         tmp = Path(td) / f"_verify_{src.stem}.lean"
         tmp.write_bytes(mod_text.encode("utf-8"))
         print(f"Verifying {src.name} (theorem={args.theorem}, inject_mathlib={args.inject_mathlib}) ...")
-        res = subprocess.run([lean_exe, "--json", "-R", str(td), str(tmp)], cwd=lean_dir, env=env,
-                             capture_output=True, encoding="utf-8")
+        res = subprocess.run(
+            [lean_exe, "--json", "-R", str(td), str(tmp)],
+            cwd=lean_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
 
     reports = read_audit_output(res.stdout, tmp, audit_line)
     if res.stderr:

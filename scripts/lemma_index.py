@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import io
 import json
 import math
 import re
@@ -1739,7 +1740,17 @@ def render_duplicate_markdown(report, confirmations=None, flag=DUP_FLAG):
 # ---------------------------------------------------------------------------
 # Command line
 
+def _configure_utf8_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv=None):
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="index a goldbach-proofs or toolkit checkout")

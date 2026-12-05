@@ -163,7 +163,9 @@ class DropinShardingTest(unittest.TestCase):
         audited: list[str] = []
         probes: list[str] = []
 
-        def fake_run(cmd, *, cwd, env, capture_output, text):
+        def fake_run(cmd, *, cwd, env, capture_output, text, encoding=None, errors=None):
+            self.assertEqual(encoding, "utf-8")
+            self.assertEqual(errors, "replace")
             self.assertEqual(cwd, project)
             if "-o" in cmd:
                 out_olean = Path(cmd[cmd.index("-o") + 1])

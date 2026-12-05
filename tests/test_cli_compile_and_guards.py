@@ -116,7 +116,9 @@ class CompileAndStubCliTest(unittest.TestCase):
 
             captured: dict[str, object] = {}
 
-            def fake_run(cmd, cwd=None, env=None, capture_output=True, text=True):
+            def fake_run(cmd, cwd=None, env=None, capture_output=True, text=True, encoding=None, errors=None):
+                self.assertEqual(encoding, "utf-8")
+                self.assertEqual(errors, "replace")
                 captured["cmd"] = cmd
                 captured["env"] = env
                 return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")

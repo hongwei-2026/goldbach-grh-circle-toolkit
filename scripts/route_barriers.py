@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import sys
@@ -248,7 +249,17 @@ def format_brief(matched: list[dict[str, object]]) -> str:
     return "\n".join(lines)
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(
         description="Search Goldbach route barriers / 2026 parity-breaking candidates or verify exact identities."
     )

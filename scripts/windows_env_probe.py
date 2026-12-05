@@ -13,6 +13,7 @@ the directories it is asked to inspect.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import locale
 import os
@@ -54,8 +55,17 @@ def _first_env(env: dict, names: tuple[str, ...], default: str) -> str:
     return default
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def probe(env: dict | None = None, which=None, home: Path | None = None,
-          encoding: str | None = None) -> dict:
+          encoding: str | None = None, utf8_mode: int | bool | None = None) -> dict:
     """Run every check and return the report as a dict."""
     env = dict(os.environ if env is None else env)
     which = shutil.which if which is None else which
@@ -90,11 +100,18 @@ def probe(env: dict | None = None, which=None, home: Path | None = None,
         fix = "" if ok else f"把 {hint} 指到工作区内可写目录，例如 $env:{hint} = \"$ws\\.{ident}\""
         add(ident, ok, f"{path}: {detail}", fix)
 
-    encoding = encoding or locale.getencoding()
-    utf8_mode = getattr(sys.flags, "utf8_mode", 0)
-    utf8_ok = encoding.lower().replace("-", "") in ("utf8", "utf8mode") or bool(utf8_mode)
+    explicit_encoding = encoding is not None
+    resolved_encoding = locale.getencoding() if encoding is None else encoding
+    if utf8_mode is None:
+        resolved_utf8_mode = 0 if explicit_encoding else int(getattr(sys.flags, "utf8_mode", 0))
+    else:
+        resolved_utf8_mode = int(bool(utf8_mode))
+    utf8_ok = (
+        resolved_encoding.lower().replace("-", "") in ("utf8", "utf8mode")
+        or bool(resolved_utf8_mode)
+    )
     add("encoding", utf8_ok,
-        f"locale.getencoding() = {encoding}, utf8_mode = {utf8_mode}",
+        f"locale.getencoding() = {resolved_encoding}, utf8_mode = {resolved_utf8_mode}",
         "" if utf8_ok else "捕获子进程输出时显式 encoding=\"utf-8\", errors=\"replace\"，或设 PYTHONUTF8=1")
 
     exports = [r["fix"] for r in results if r["fix"]]
@@ -123,6 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         env.setdefault("TMP", str(root / ".tmp"))
 
     report = probe(env=env)
+    _configure_utf8_stdio()
     if args.quiet:
         bad = [c["id"] for c in report["checks"] if not c["ok"]]
         print("windows_env_probe: " + ("ok" if report["ok"] else "needs fix: " + ", ".join(bad)))

@@ -42,10 +42,12 @@ def lake_lean_path(
         cwd=lean_dir,
         env=env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     ).strip()
     if write_cache and cache:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(lean_path, encoding="utf-8")
+        cache.write_text(lean_path, encoding="utf-8", newline="\n")
     return lean_path
 
 

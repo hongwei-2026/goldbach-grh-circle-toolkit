@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -591,6 +592,8 @@ def generate_ed25519_keypair(out_prefix: Path) -> Path:
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     return Path(str(out_prefix) + ".pub")
 
@@ -613,6 +616,8 @@ def sign_payload_ed25519(
             check=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         sig_pem = Path(str(msg_file) + ".sig").read_text(encoding="utf-8").strip()
     return pubkey_norm, sig_pem
@@ -987,7 +992,17 @@ def verify_ledger(
     return {"ok": True, "tree_size": len(leaves), "merkle_root": root_hex}
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Sandboxed decentralized incremental Lean verification CLI.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 

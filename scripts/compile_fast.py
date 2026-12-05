@@ -6,6 +6,7 @@ Independently authored for rapid Lean 4.36.0 development iteration.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import subprocess
 import sys
@@ -14,7 +15,17 @@ from pathlib import Path
 from lean_project import find_exe, lake_lean_path, project_env
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main() -> int:
+    _configure_utf8_stdio()
     ap = argparse.ArgumentParser(description="Fast incremental Lean typechecker")
     ap.add_argument("file", type=Path, help="Lean file to typecheck")
     ap.add_argument("--repo", required=True, type=Path, help="Path to local goldbach-proofs checkout (for lean-toolchain & .lake)")
@@ -69,7 +80,7 @@ def main() -> int:
     cmd.append(str(src))
 
     print(f"Typechecking {src.name} ...")
-    res = subprocess.run(cmd, cwd=lean_dir, env=env, capture_output=True, text=True)
+    res = subprocess.run(cmd, cwd=lean_dir, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.stdout:
         print(res.stdout, end="")
     if res.stderr:
