@@ -1008,6 +1008,68 @@ class CiPrGateTest(unittest.TestCase):
                 g5_to["problems"],
             )
 
+    def test_gate5_isolates_leanchecker_lean_path_when_examples_and_shard_both_audited(self) -> None:
+        import os
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "pr"
+            lean_proj = Path(td) / "lean_proj"
+            _make_minimal_repo(root)
+            lean_proj.mkdir(parents=True, exist_ok=True)
+            (lean_proj / "lean-toolchain").write_text("leanprover/lean4:v4.36.0\n", encoding="utf-8", newline="\n")
+
+            (root / "lean" / "Examples" / "FooDemo.lean").write_text(
+                "import GoldbachCircleToolkit.BaseSampleKit\n\n"
+                "theorem foo_demo : 0 ≤ (4 : ℝ) ^ 2 + (5 : ℝ) ^ 2 := by\n"
+                "  exact GoldbachCircleToolkit.BaseSample.sum_sq_nonneg_demo 4 5 (by norm_num)\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            changes = [
+                {"path": "lean/Examples.lean", "status": "M"},
+                {"path": "lean/Examples/FooDemo.lean", "status": "A"},
+            ]
+
+            lc_snapshots: dict[str, tuple[list[str], list[str]]] = {}
+
+            def fake_run(cmd, **kwargs):
+                exe = Path(cmd[0]).name.lower()
+                if "-o" in cmd:
+                    out_olean = Path(cmd[cmd.index("-o") + 1])
+                    out_olean.parent.mkdir(parents=True, exist_ok=True)
+                    out_olean.write_bytes(b"OLEAN")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if "leanchecker" in exe:
+                    mod = cmd[-1]
+                    lp_parts = str(kwargs["env"]["LEAN_PATH"]).split(os.pathsep)
+                    first_dir = Path(lp_parts[0])
+                    staged = sorted(p.relative_to(first_dir).as_posix() for p in first_dir.rglob("*.olean"))
+                    lc_snapshots[mod] = (lp_parts, staged)
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"replayed {mod}\n", stderr="")
+                if len(cmd) >= 2 and str(cmd[1]).endswith("_PureKernelAxiomGate.lean"):
+                    return subprocess.CompletedProcess(cmd, 0, stdout="PURE_KERNEL_VERIFIED_CONSTS=2\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(G.subprocess, "check_output", return_value="BASE_MATHLIB_LP\n"),
+                mock.patch.object(G.subprocess, "run", side_effect=fake_run),
+            ):
+                g5 = G.run_gate5_lean_kernel_replay(root, changes, lean_proj)
+
+            self.assertEqual(g5["status"], "PASS", g5["problems"])
+            self.assertEqual(g5["audited_modules"], ["Examples.FooDemo", "Examples"])
+
+            examples_lp, examples_staged = lc_snapshots["Examples"]
+            self.assertEqual(Path(examples_lp[0]).name, "_lc_iso_Examples")
+            self.assertEqual(examples_lp[1:], ["BASE_MATHLIB_LP"])
+            self.assertEqual(
+                examples_staged,
+                ["Examples.olean", "GoldbachCircleToolkit/BaseSampleKit.olean"],
+            )
+            self.assertNotIn("Examples/FooDemo.olean", examples_staged)
+
 
 PHASE_KIT = (
     "import Mathlib\n\nnamespace GoldbachCircleToolkit\n\n"

@@ -1374,6 +1374,66 @@ def _confirm_related_pairs(
     }
 
 
+def _compute_module_ancestors(plan: list[tuple[str, Path]]) -> dict[str, set[str]]:
+    """Return `{mod_name: transitive_ancestor_modules_in_plan}` from `import` headers."""
+    import_re = re.compile(
+        r"^\s*(?:public\s+|meta\s+)*import\s+((?:GoldbachCircleToolkit|Examples)(?:\.[A-Za-z0-9_']+)?)\b"
+    )
+    plan_mods = {m for m, _ in plan}
+    direct_deps: dict[str, set[str]] = {m: set() for m, _ in plan}
+    for mod_name, src in plan:
+        in_block = 0
+        for raw_line in src.read_text(encoding="utf-8", errors="replace").splitlines():
+            if in_block > 0:
+                in_block += raw_line.count("/-") - raw_line.count("-/")
+                if in_block < 0:
+                    in_block = 0
+                continue
+            stripped = raw_line.lstrip()
+            if stripped.startswith("/-"):
+                in_block += raw_line.count("/-") - raw_line.count("-/")
+                if in_block < 0:
+                    in_block = 0
+                continue
+            if not stripped or stripped.startswith("--"):
+                continue
+            m = import_re.match(raw_line)
+            if m:
+                dep = m.group(1)
+                if dep in plan_mods and dep != mod_name:
+                    direct_deps[mod_name].add(dep)
+
+    ancestors: dict[str, set[str]] = {}
+    for mod_name in plan_mods:
+        seen: set[str] = set()
+        stack = list(direct_deps[mod_name])
+        while stack:
+            cur = stack.pop()
+            if cur not in seen:
+                seen.add(cur)
+                stack.extend(direct_deps.get(cur, ()))
+        ancestors[mod_name] = seen
+    return ancestors
+
+
+def _stage_olean_closure(build_dir: Path, iso_dir: Path, keep_mods: set[str]) -> None:
+    """Stage only the `.olean` files for `keep_mods` into `iso_dir` (hardlink or copy)."""
+    iso_dir.mkdir(parents=True, exist_ok=True)
+    for m in sorted(keep_mods):
+        rel_olean = Path(*m.split(".")).with_suffix(".olean")
+        src_olean = build_dir / rel_olean
+        if not src_olean.is_file():
+            continue
+        dst_olean = iso_dir / rel_olean
+        dst_olean.parent.mkdir(parents=True, exist_ok=True)
+        if dst_olean.exists():
+            continue
+        try:
+            os.link(src_olean, dst_olean)
+        except OSError:
+            shutil.copy2(src_olean, dst_olean)
+
+
 def run_gate5_lean_kernel_replay(
     pr_root: Path,
     changes: list[dict[str, str]],
@@ -1627,13 +1687,37 @@ def run_gate5_lean_kernel_replay(
 
         # Independent `leanchecker -v` fresh C++ kernel replay on every audited module
         # (PR modules run before legacy `Examples`; do not break early so every PR module gets a receipt).
+        # Note: `leanchecker -v <mod_name>` matches modules by `Name.isPrefixOf` across `LEAN_PATH`,
+        # so if `build_dir` also holds unimported `<mod_name>.*` child `.olean`s (e.g. `Examples/*.olean`
+        # alongside `Examples.olean`), stage only `mod_name` + its transitive ancestors into an isolated
+        # `LEAN_PATH` directory so `leanchecker -v Examples` does not replay every `Examples/*` shard!
         if not problems and audited_mods:
+            ancestors_map = _compute_module_ancestors(plan)
+            compiled_set = set(compiled_mods)
             for mod_name in audited_mods:
+                req_mods = ({mod_name} | ancestors_map.get(mod_name, set())) & compiled_set
+                prefix_sub_dir = build_dir.joinpath(*mod_name.split("."))
+                has_prefix_collision = any(
+                    other.startswith(mod_name + ".") and other not in req_mods
+                    for other in compiled_mods
+                ) or (
+                    prefix_sub_dir.is_dir()
+                    and any(
+                        p.is_file()
+                        and ".".join(p.relative_to(build_dir).with_suffix("").parts) not in req_mods
+                        for p in prefix_sub_dir.rglob("*.olean")
+                    )
+                )
+                lc_env = run_env
+                if has_prefix_collision:
+                    iso_dir = build_dir / f"_lc_iso_{mod_name.replace('.', '_')}"
+                    _stage_olean_closure(build_dir, iso_dir, req_mods)
+                    lc_env = dict(env, LEAN_PATH=str(iso_dir) + os.pathsep + base_lean_path)
                 try:
                     lc_res = subprocess.run(
                         [leanchecker_exe, "-v", mod_name],
                         cwd=lean_project,
-                        env=run_env,
+                        env=lc_env,
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
